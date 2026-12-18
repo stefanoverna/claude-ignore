@@ -13,7 +13,12 @@ from pathlib import Path
 
 REPO_URL = "https://github.com/stefanoverna/claude-ignore"
 INSTALL_URL = "https://raw.githubusercontent.com/stefanoverna/claude-ignore/main/install.sh"
-HOOK_COMMAND = "claude-ignore"
+# What install.sh writes in settings.json: relative to the home, so that the
+# same settings.json works in every home that shares it (a devcontainer that
+# bind-mounts ~/.claude, for example).
+HOOK_COMMAND = "~/.local/bin/claude-ignore"
+# What the first installers wrote.
+LEGACY_HOOK_COMMAND = "claude-ignore"
 
 
 def _path_env(env_var: str, default: Path) -> Path:
@@ -488,9 +493,10 @@ def cmd_upgrade() -> int:
 
 
 def _is_our_hook(command: str, abs_bin: str) -> bool:
-    """A hook entry belongs to us if it's the legacy bare name or the
-    absolute path the installer now writes."""
-    return command == HOOK_COMMAND or command == abs_bin
+    """A hook entry belongs to us if it's the home-relative path the
+    installer writes, or what older installers wrote: the bare name, or
+    the absolute path of the script."""
+    return command in (HOOK_COMMAND, LEGACY_HOOK_COMMAND, abs_bin)
 
 
 def cmd_uninstall() -> int:

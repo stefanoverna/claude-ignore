@@ -656,6 +656,184 @@ class SubcommandTests(unittest.TestCase):
             # hooks key removed entirely when nothing remains
             self.assertNotIn("hooks", new_settings)
 
+    def test_uninstall_removes_every_form_the_installer_wrote(self):
+        # The home-relative path of today, plus the absolute path and the
+        # bare name of older installers.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            settings = {
+                "hooks": {
+                    "PreToolUse": [
+                        {"matcher": "Read", "hooks": [
+                            {"type": "command", "command": "~/.local/bin/claude-ignore"},
+                            {"type": "command", "command": str(tmp_p / "claude-ignore")},
+                            {"type": "command", "command": "claude-ignore"},
+                            {"type": "command", "command": "other-hook"},
+                        ]},
+                    ],
+                },
+            }
+            (tmp_p / "settings.json").write_text(json.dumps(settings))
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPT), "uninstall"],
+                capture_output=True, text=True,
+                env=self._env_with_overrides(tmp_p),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            new_settings = json.loads((tmp_p / "settings.json").read_text())
+            commands = [
+                h["command"] for h in new_settings["hooks"]["PreToolUse"][0]["hooks"]
+            ]
+            self.assertEqual(commands, ["other-hook"])
+
+
+# ---------------------------------------------------------------------------
+# End-to-end: install.sh
+# ---------------------------------------------------------------------------
+
+HOOK = "~/.local/bin/claude-ignore"
+
+# Stands in for curl: serves the claude-ignore.py of this checkout, and fails
+# every other request (the lookup of the version, which then is "unknown").
+FAKE_CURL = """#!/bin/sh
+out=""
+url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+case "$url" in
+  */claude-ignore.py) cp "$CLAUDE_IGNORE_TEST_SCRIPT" "$out" ;;
+  *) exit 22 ;;
+esac
+"""
+
+
+@unittest.skipUnless(shutil.which("bash"), "install.sh needs bash")
+class InstallerTests(unittest.TestCase):
+    """install.sh in a temporary home, with no network."""
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.home)
+        fake_bin = self.home / "fake-bin"
+        fake_bin.mkdir()
+        (fake_bin / "curl").write_text(FAKE_CURL)
+        (fake_bin / "curl").chmod(0o755)
+        self.env = dict(os.environ)
+        self.env.update(
+            HOME=str(self.home),
+            PATH=f"{fake_bin}{os.pathsep}{self.env['PATH']}",
+            CLAUDE_IGNORE_TEST_SCRIPT=str(SCRIPT),
+            # The hash in install.sh is brought in line at commit time (see
+            # .githooks/pre-commit), so it lags behind while developing.
+            CLAUDE_IGNORE_SKIP_SHA="1",
+        )
+        self.settings = self.home / ".claude" / "settings.json"
+
+    def install(self):
+        proc = subprocess.run(
+            ["bash", str(HERE / "install.sh")],
+            capture_output=True, text=True, env=self.env, cwd=self.home,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        return proc.stdout
+
+    def write_settings(self, pre_commands, post_commands):
+        self.settings.parent.mkdir(parents=True, exist_ok=True)
+        self.settings.write_text(json.dumps({
+            "hooks": {
+                "PreToolUse": [{
+                    "matcher": "Read|Edit|Write|Glob|Grep|MultiEdit",
+                    "hooks": [{"type": "command", "command": c} for c in pre_commands],
+                }],
+                "PostToolUse": [{
+                    "matcher": "Grep",
+                    "hooks": [{"type": "command", "command": c} for c in post_commands],
+                }],
+            },
+            "otherKey": {"keep": "me"},
+        }))
+
+    def commands(self):
+        data = json.loads(self.settings.read_text())
+        return {
+            event: [h["command"] for h in data["hooks"][event][0]["hooks"]]
+            for event in ("PreToolUse", "PostToolUse")
+        }
+
+    def test_fresh_install_writes_a_home_relative_hook(self):
+        self.install()
+        self.assertTrue(os.access(self.home / ".local/bin/claude-ignore", os.X_OK))
+        self.assertEqual(
+            self.commands(), {"PreToolUse": [HOOK], "PostToolUse": [HOOK]}
+        )
+        # No path of this machine ends up in a file that other homes may share.
+        self.assertNotIn(str(self.home), self.settings.read_text())
+
+    def test_hook_command_resolves_in_the_home_of_whoever_runs_it(self):
+        # The same settings.json, read from two homes (the host and a
+        # container that mounts ~/.claude): the shell that runs the hook
+        # expands "~" to the home it runs in.
+        self.install()
+        other_home = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, other_home)
+        (other_home / ".local/bin").mkdir(parents=True)
+        shutil.copy(self.home / ".local/bin/claude-ignore",
+                    other_home / ".local/bin/claude-ignore")
+        command = self.commands()["PreToolUse"][0]
+        for home in (self.home, other_home):
+            proc = subprocess.run(
+                ["/bin/sh", "-c", f"{command} --help"],
+                capture_output=True, text=True, env={**self.env, "HOME": str(home)},
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_migrates_what_older_installers_wrote(self):
+        own_absolute = str(self.home / ".local/bin/claude-ignore")
+        self.write_settings(
+            pre_commands=["other-hook", own_absolute],
+            post_commands=["claude-ignore"],
+        )
+        out = self.install()
+        self.assertIn("migrated to home-relative path", out)
+        self.assertEqual(
+            self.commands(),
+            {"PreToolUse": ["other-hook", HOOK], "PostToolUse": [HOOK]},
+        )
+        data = json.loads(self.settings.read_text())
+        self.assertEqual(data["otherKey"], {"keep": "me"})
+
+    def test_replaces_the_absolute_path_of_another_home(self):
+        # Left by an older installer that ran in a devcontainer mounting
+        # this ~/.claude (or on the host, seen from the container).
+        self.write_settings(
+            pre_commands=[HOOK, "/home/node/.local/bin/claude-ignore"],
+            post_commands=["/Users/someone/.local/bin/claude-ignore", "other-hook"],
+        )
+        self.install()
+        self.assertEqual(
+            self.commands(),
+            {"PreToolUse": [HOOK], "PostToolUse": ["other-hook", HOOK]},
+        )
+
+    def test_keeps_commands_that_only_mention_the_script(self):
+        wrapped = "timeout 5 /home/node/.local/bin/claude-ignore"
+        self.write_settings(pre_commands=[wrapped], post_commands=[])
+        self.install()
+        self.assertEqual(self.commands()["PreToolUse"], [wrapped, HOOK])
+
+    def test_second_run_changes_nothing(self):
+        self.install()
+        before = self.settings.read_text()
+        out = self.install()
+        self.assertIn("already configured", out)
+        self.assertEqual(self.settings.read_text(), before)
+        self.assertEqual(list(self.settings.parent.glob("settings.json.bak.*")), [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

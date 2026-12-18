@@ -23,6 +23,12 @@ hook in `~/.claude/settings.json` (backed up as
 `settings.json.bak.<timestamp>` whenever it's modified). The hook then
 applies to every project automatically.
 
+The hook is registered as `~/.local/bin/claude-ignore`, relative to the
+home, so the same `settings.json` works in every home that shares it. If a
+devcontainer bind-mounts your `~/.claude`, run the installer in the
+container too: it puts the script in the home of the container, and leaves
+the hook as it is.
+
 If `~/.local/bin` is not on your `PATH`, the installer prints the line to
 add to your shell rc.
 
@@ -105,8 +111,9 @@ This differs from gitignore in two ways:
 
 If you'd rather not use the installer, drop `claude-ignore.py` anywhere
 on your `PATH` (as `claude-ignore`, `chmod +x`) and add this to
-`~/.claude/settings.json` — use the **absolute path** to the script, not
-the bare name, so an earlier-`PATH` binary can't hijack the hook:
+`~/.claude/settings.json` — use the **full path** to the script (absolute,
+or starting with `~/`), not the bare name, so an earlier-`PATH` binary
+can't hijack the hook:
 
 ```json
 {

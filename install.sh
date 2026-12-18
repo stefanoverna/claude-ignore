@@ -11,16 +11,21 @@ REPO_API="https://api.github.com/repos/stefanoverna/claude-ignore"
 # lockstep with claude-ignore.py — a mismatch aborts the install. Set
 # CLAUDE_IGNORE_SKIP_SHA=1 to bypass (only useful when developing against a
 # fork — never recommended for end users).
-EXPECTED_SHA256="759658bac0c3c1fb4b5b323b213fa87e1d20e83c48d39705cf82b49348c5cfc6"
+EXPECTED_SHA256="614658edf77c6006ffdc3bd0e58d54463f7996674c224e57c455fb8055ccc7ad"
 BIN_DIR="$HOME/.local/bin"
 BIN_PATH="$BIN_DIR/claude-ignore"
 SHARE_DIR="$HOME/.local/share/claude-ignore"
 VERSION_FILE="$SHARE_DIR/VERSION"
 SETTINGS_DIR="$HOME/.claude"
 SETTINGS_PATH="$SETTINGS_DIR/settings.json"
-# Hook command is the absolute path resolved at install time. Using a bare
-# name like "claude-ignore" would let any earlier-PATH binary hijack it.
-HOOK_COMMAND="$BIN_PATH"
+# Hook command is a full path, never a bare name: "claude-ignore" would let
+# any earlier-PATH binary hijack it. The path is relative to the home ("~/…",
+# expanded by the shell that runs the hook) and not resolved at install time,
+# so one settings.json works in every home that shares it: a devcontainer that
+# bind-mounts ~/.claude has /home/node as home, where an absolute /Users/you/…
+# does not exist, and the hook would fail on every tool call.
+# shellcheck disable=SC2088
+HOOK_COMMAND='~/.local/bin/claude-ignore'
 
 if [ -t 1 ]; then
   c_bold=$'\033[1m'; c_dim=$'\033[2m'; c_green=$'\033[32m'
@@ -91,18 +96,24 @@ step "configuring hook"
 
 # The heredoc emits a single structured line ("HOOK:added" or "HOOK:unchanged"),
 # optionally followed by "BACKUP:<path>". We capture and parse it.
-PY_OUT=$(python3 - "$SETTINGS_PATH" "$HOOK_COMMAND" <<'PY'
-import json, os, sys, time
+PY_OUT=$(python3 - "$SETTINGS_PATH" "$HOOK_COMMAND" "$BIN_PATH" <<'PY'
+import json, os, re, sys, time
 from pathlib import Path
 
 path = Path(sys.argv[1])
 cmd  = sys.argv[2]
+abs_bin = sys.argv[3]
 
-# Treat both the absolute path and the legacy bare name as "ours" so we can
-# migrate older installs (which wrote "claude-ignore") to the absolute form.
-LEGACY_CMDS = {"claude-ignore"}
+# Older installers wrote the bare name first, then the absolute path resolved
+# at install time. Both are "ours", and migrate to the home-relative form. So
+# does the absolute path of another home that shares this settings.json (see
+# HOOK_COMMAND above): here it points to nothing.
+LEGACY_CMDS = {"claude-ignore", abs_bin}
+OTHER_HOME = re.compile(r"/\S+/\.local/bin/claude-ignore")
 def is_ours(c):
-    return c == cmd or c in LEGACY_CMDS
+    return isinstance(c, str) and (
+        c == cmd or c in LEGACY_CMDS or OTHER_HOME.fullmatch(c) is not None
+    )
 
 original_text = path.read_text(encoding="utf-8") if path.exists() else ""
 
@@ -142,12 +153,13 @@ for event, matcher in TARGETS:
         entry = {"matcher": matcher, "hooks": []}
         entries.append(entry)
     inner = entry.setdefault("hooks", [])
-    if any(isinstance(h, dict) and h.get("command") in LEGACY_CMDS for h in inner):
+    ours = [h for h in inner if isinstance(h, dict) and is_ours(h.get("command"))]
+    if any(h.get("command") != cmd for h in ours):
         had_legacy = True
-    if not any(isinstance(h, dict) and h.get("command") == cmd for h in inner):
+    if not any(h.get("command") == cmd for h in ours):
         had_current_all = False
     # Drop any prior entries that point to "us" (legacy or current), then
-    # append a single canonical entry with the absolute path.
+    # append a single canonical entry with the home-relative path.
     kept = [h for h in inner if not (isinstance(h, dict) and is_ours(h.get("command")))]
     kept.append({"type": "command", "command": cmd})
     entry["hooks"] = kept
@@ -191,7 +203,7 @@ fi
 
 case "$HOOK_STATE" in
   added)     HOOK_LABEL="added" ;;
-  migrated)  HOOK_LABEL="migrated to absolute path" ;;
+  migrated)  HOOK_LABEL="migrated to home-relative path" ;;
   *)         HOOK_LABEL="already configured" ;;
 esac
 
