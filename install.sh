@@ -11,7 +11,7 @@ REPO_API="https://api.github.com/repos/stefanoverna/claude-ignore"
 # lockstep with claude-ignore.py — a mismatch aborts the install. Set
 # CLAUDE_IGNORE_SKIP_SHA=1 to bypass (only useful when developing against a
 # fork — never recommended for end users).
-EXPECTED_SHA256="759658bac0c3c1fb4b5b323b213fa87e1d20e83c48d39705cf82b49348c5cfc6"
+EXPECTED_SHA256="727e90c53c73288b55791207a54480d691f242b8bf7df3d64062d60aad0468be"
 BIN_DIR="$HOME/.local/bin"
 BIN_PATH="$BIN_DIR/claude-ignore"
 SHARE_DIR="$HOME/.local/share/claude-ignore"

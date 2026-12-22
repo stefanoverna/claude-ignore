@@ -4,6 +4,8 @@ claude-ignore — Claude Code PreToolUse hook that blocks reads of paths
 matching patterns in hierarchical .claudeignore files (gitignore syntax).
 """
 
+from __future__ import annotations
+
 import json
 import os
 import re
